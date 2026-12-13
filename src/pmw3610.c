@@ -75,6 +75,14 @@ static uint32_t rt_cpi = CONFIG_PMW3610_CPI;
 static uint32_t rt_scroll_tick = CONFIG_PMW3610_SCROLL_TICK;
 static bool rt_automouse_on = true;
 static uint32_t rt_automouse_ms = CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS;
+static bool rt_smart = IS_ENABLED(CONFIG_PMW3610_SMART_ALGORITHM);
+static uint8_t rt_squal_min = 0;  /* 0 = 捨てない */
+static uint8_t rt_jitter = 0;     /* 0 = フィルターなし */
+
+/* 小さな動きのフィルター：動き始めは、この時間内の合計が rt_jitter を超えたときだけ通す */
+#define JITTER_WINDOW_MS 150
+/* いったん通したら、この時間動きが途切れるまでは全部通す */
+#define JITTER_HOLD_MS 100
 
 //////// Function definitions //////////
 
@@ -701,21 +709,77 @@ static int pmw3610_report_data(const struct device *dev) {
         y = -y;
     }
 
-#ifdef CONFIG_PMW3610_SMART_ALGORITHM
-    int16_t shutter =
-        ((int16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8) + buf[PMW3610_SHUTTER_L_POS];
-    if (data->sw_smart_flag && shutter < 45) {
-        reg_write(dev, 0x32, 0x00);
+    /* センサーの見え方を記録する（SQUAL = 面の特徴の多さ、シャッター = 露光の長さ） */
+    uint8_t squal = buf[PMW3610_SQUAL_POS];
+    uint16_t shutter =
+        ((uint16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8) + buf[PMW3610_SHUTTER_L_POS];
+    data->q_squal = squal;
+    data->q_shutter = shutter;
+    if (data->q_reads == 0 || squal < data->q_squal_min) {
+        data->q_squal_min = squal;
+    }
+    if (data->q_reads == 0 || squal > data->q_squal_max) {
+        data->q_squal_max = squal;
+    }
+    if (data->q_reads == 0 || shutter > data->q_shutter_max) {
+        data->q_shutter_max = shutter;
+    }
+    data->q_reads++;
 
+    /* 賢い補正（データシートの実装どおり。暗い・遠い面でシャッターが長くなったら切り替える） */
+    if (rt_smart) {
+        if (data->sw_smart_flag && shutter < 45) {
+            reg_write(dev, 0x32, 0x00);
+            data->sw_smart_flag = false;
+        }
+        if (!data->sw_smart_flag && shutter > 45) {
+            reg_write(dev, 0x32, 0x80);
+            data->sw_smart_flag = true;
+        }
+    } else if (data->sw_smart_flag) {
+        reg_write(dev, 0x32, 0x00);
         data->sw_smart_flag = false;
     }
 
-    if (!data->sw_smart_flag && shutter > 45) {
-        reg_write(dev, 0x32, 0x80);
-
-        data->sw_smart_flag = true;
+    /* 見え方が悪いときの動きは捨てる（ボールが浮いた・離れすぎたときのブレ対策） */
+    if (rt_squal_min > 0 && squal < rt_squal_min && (x != 0 || y != 0)) {
+        data->q_dropped++;
+        x = 0;
+        y = 0;
     }
-#endif
+
+    /* 小さな動きのフィルター（触っていないときのじわじわ・ぶるぶるした動き対策）
+     *  止まっている状態：0.15 秒ごとの合計がしきい値を超えたら、ためた分をまとめて通して「動いている」に
+     *  動いている状態：そのまま通す。ただし 0.15 秒の正味の動き（行って戻った分は打ち消し）が
+     *                  しきい値以下なら「止まっている」に戻す */
+    if (rt_jitter > 0 && (x != 0 || y != 0)) {
+        int64_t now = k_uptime_get();
+        bool moving = (now - data->jit_last_pass_ms) <= JITTER_HOLD_MS;
+        if (now - data->jit_start_ms > JITTER_WINDOW_MS) {
+            if (moving && abs(data->jit_acc_x) + abs(data->jit_acc_y) <= rt_jitter) {
+                moving = false;
+                data->jit_last_pass_ms = now - JITTER_HOLD_MS - 1;
+            }
+            data->jit_start_ms = now;
+            data->jit_acc_x = 0;
+            data->jit_acc_y = 0;
+        }
+        data->jit_acc_x += x;
+        data->jit_acc_y += y;
+        if (moving) {
+            data->jit_last_pass_ms = now;
+        } else if (abs(data->jit_acc_x) + abs(data->jit_acc_y) > rt_jitter) {
+            x = CLAMP(data->jit_acc_x, INT16_MIN, INT16_MAX);
+            y = CLAMP(data->jit_acc_y, INT16_MIN, INT16_MAX);
+            data->jit_start_ms = now;
+            data->jit_acc_x = 0;
+            data->jit_acc_y = 0;
+            data->jit_last_pass_ms = now;
+        } else {
+            x = 0;
+            y = 0;
+        }
+    }
 
 #ifdef CONFIG_PMW3610_POLLING_RATE_125_SW
     int64_t curr_time = k_uptime_get();
@@ -1018,6 +1082,29 @@ void pmw3610_runtime_set_scroll_tick(uint32_t tick) {
     if (tick > 0) {
         rt_scroll_tick = tick;
     }
+}
+
+void pmw3610_runtime_set_smart(bool on) { rt_smart = on; /* 次に動きを読むときに反映 */ }
+
+void pmw3610_runtime_set_squal_min(uint8_t squal_min) { rt_squal_min = squal_min; }
+
+void pmw3610_runtime_set_jitter(uint8_t counts) { rt_jitter = counts; }
+
+int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q) {
+    struct pixart_data *data = dev->data;
+    unsigned int key = irq_lock(); /* 動きの読み取り（ワークキュー）と取り合わないように */
+    q->squal = data->q_squal;
+    q->shutter = data->q_shutter;
+    q->squal_min = data->q_squal_min;
+    q->squal_max = data->q_squal_max;
+    q->shutter_max = data->q_shutter_max;
+    q->reads = data->q_reads;
+    q->dropped = data->q_dropped;
+    q->smart_active = data->sw_smart_flag;
+    data->q_reads = 0;
+    data->q_dropped = 0;
+    irq_unlock(key);
+    return 0;
 }
 
 void pmw3610_runtime_set_automouse(bool on, uint32_t timeout_ms) {

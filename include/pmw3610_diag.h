@@ -22,3 +22,16 @@ struct pmw3610_diag {
 int pmw3610_diag_get(const struct device *dev, struct pmw3610_diag *d);
 int pmw3610_diag_set_edge_irq(const struct device *dev, bool edge);
 int pmw3610_diag_restart(const struct device *dev);
+
+/* センサーの見え方。前回の読み出し以降の値（読むと回数・最小最大はリセットされる） */
+struct pmw3610_quality {
+    uint8_t squal;        /* 最後の SQUAL（面の特徴の多さ。大きいほど良く見えている） */
+    uint16_t shutter;     /* 最後のシャッター値（露光の長さ。大きいほど暗い・遠い） */
+    uint8_t squal_min;
+    uint8_t squal_max;
+    uint16_t shutter_max;
+    uint32_t reads;       /* 動きを読んだ回数（0 なら最小最大は無効） */
+    uint32_t dropped;     /* 見え方が悪いとして捨てた回数 */
+    bool smart_active;    /* 賢い補正が今かかっているか */
+};
+int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q);

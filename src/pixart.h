@@ -57,6 +57,21 @@ struct pixart_data {
     uint32_t report_count;
     int last_report_err;
     bool edge_irq; // true: 動きの割り込みをエッジ（変化の瞬間）で受ける / false: レベル（低い間ずっと）
+
+    // センサーの見え方（pmw3610_diag_take_quality で読み出す）
+    uint8_t q_squal;      // 最後に読んだ SQUAL
+    uint16_t q_shutter;   // 最後に読んだシャッター値
+    uint8_t q_squal_min;  // 前回の読み出し以降の SQUAL の最小・最大
+    uint8_t q_squal_max;
+    uint16_t q_shutter_max;
+    uint32_t q_reads;     // 前回の読み出し以降に動きを読んだ回数
+    uint32_t q_dropped;   // 前回の読み出し以降に「見え方が悪い」として捨てた回数
+
+    // 小さな動きのフィルター
+    int64_t jit_start_ms;
+    int32_t jit_acc_x;
+    int32_t jit_acc_y;
+    int64_t jit_last_pass_ms;
 };
 
 // ball action config data structure
