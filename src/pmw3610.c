@@ -69,6 +69,13 @@ static int (*const async_init_fn[ASYNC_INIT_STEP_COUNT])(const struct device *de
     [ASYNC_INIT_STEP_CONFIGURE] = pmw3610_async_init_configure,
 };
 
+//////// Runtime settings (pmw3610_runtime.h) //////////
+// ビルド時の設定（Kconfig）を初期値として、実行中に変更できる値
+static uint32_t rt_cpi = CONFIG_PMW3610_CPI;
+static uint32_t rt_scroll_tick = CONFIG_PMW3610_SCROLL_TICK;
+static bool rt_automouse_on = true;
+static uint32_t rt_automouse_ms = CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS;
+
 //////// Function definitions //////////
 
 // checked and keep
@@ -490,7 +497,7 @@ static int pmw3610_async_init_configure(const struct device *dev) {
 
     // cpi
     if (!err) {
-        err = set_cpi(dev, CONFIG_PMW3610_CPI);
+        err = set_cpi(dev, rt_cpi);
     }
 
     // set performace register: run mode, vel_rate, poshi_rate, poslo_rate
@@ -569,7 +576,7 @@ static bool automouse_triggered = false;
 static void activate_automouse_layer() {
     automouse_triggered = true;
     zmk_keymap_layer_activate(AUTOMOUSE_LAYER, false);
-    k_timer_start(&automouse_layer_timer, K_MSEC(CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS), K_NO_WAIT);
+    k_timer_start(&automouse_layer_timer, K_MSEC(rt_automouse_ms), K_NO_WAIT);
 }
 
 static void deactivate_automouse_layer(struct k_timer *timer) {
@@ -620,11 +627,11 @@ static int pmw3610_report_data(const struct device *dev) {
     bool input_mode_changed = data->curr_mode != input_mode;
     switch (input_mode) {
     case MOVE:
-        set_cpi_if_needed(dev, CONFIG_PMW3610_CPI);
+        set_cpi_if_needed(dev, rt_cpi);
         dividor = CONFIG_PMW3610_CPI_DIVIDOR;
         break;
     case SCROLL:
-        set_cpi_if_needed(dev, CONFIG_PMW3610_CPI);
+        set_cpi_if_needed(dev, rt_cpi);
         if (input_mode_changed) {
             data->scroll_delta_x = 0;
             data->scroll_delta_y = 0;
@@ -636,7 +643,7 @@ static int pmw3610_report_data(const struct device *dev) {
         dividor = CONFIG_PMW3610_SNIPE_CPI_DIVIDOR;
         break;
     case BALL_ACTION:
-        set_cpi_if_needed(dev, CONFIG_PMW3610_CPI);
+        set_cpi_if_needed(dev, rt_cpi);
         if (input_mode_changed) {
             data->ball_action_delta_x = 0;
             data->ball_action_delta_y = 0;
@@ -654,6 +661,7 @@ static int pmw3610_report_data(const struct device *dev) {
 
 #if AUTOMOUSE_LAYER > 0
     if (input_mode == MOVE &&
+        rt_automouse_on &&
         (automouse_triggered || zmk_keymap_highest_layer_active() != AUTOMOUSE_LAYER) &&
         (abs(x) + abs(y) > CONFIG_PMW3610_MOVEMENT_THRESHOLD)
     ) {
@@ -731,7 +739,8 @@ static int pmw3610_report_data(const struct device *dev) {
             // トラックボールの動きの大きさを計算
             int16_t movement_size = abs(x) + abs(y);
             if (input_mode == MOVE &&
-                (automouse_triggered || zmk_keymap_highest_layer_active() != AUTOMOUSE_LAYER) &&
+                rt_automouse_on &&
+        (automouse_triggered || zmk_keymap_highest_layer_active() != AUTOMOUSE_LAYER) &&
                 movement_size > CONFIG_PMW3610_MOVEMENT_THRESHOLD) {
                 activate_automouse_layer();
             }
@@ -741,13 +750,13 @@ static int pmw3610_report_data(const struct device *dev) {
         } else if (input_mode == SCROLL) {
             data->scroll_delta_x += x;
             data->scroll_delta_y += y;
-            if (abs(data->scroll_delta_y) > CONFIG_PMW3610_SCROLL_TICK) {
+            if (abs(data->scroll_delta_y) > rt_scroll_tick) {
                 input_report_rel(dev, INPUT_REL_WHEEL,
                                  data->scroll_delta_y > 0 ? PMW3610_SCROLL_Y_NEGATIVE : PMW3610_SCROLL_Y_POSITIVE,
                                  true, K_FOREVER);
                 data->scroll_delta_x = 0;
                 data->scroll_delta_y = 0;
-            } else if (abs(data->scroll_delta_x) > CONFIG_PMW3610_SCROLL_TICK) {
+            } else if (abs(data->scroll_delta_x) > rt_scroll_tick) {
                 input_report_rel(dev, INPUT_REL_HWHEEL,
                                  data->scroll_delta_x > 0 ? PMW3610_SCROLL_X_NEGATIVE : PMW3610_SCROLL_X_POSITIVE,
                                  true, K_FOREVER);
@@ -992,4 +1001,32 @@ int pmw3610_diag_restart(const struct device *dev) {
     data->async_init_step = 0;
     k_work_schedule(&data->init_work, K_MSEC(async_init_delay[0]));
     return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 実行中の設定変更（pmw3610_runtime.h）                                     */
+/* ------------------------------------------------------------------------- */
+#include <pmw3610_runtime.h>
+
+void pmw3610_runtime_set_cpi(uint32_t cpi) {
+    if (cpi >= PMW3610_MIN_CPI && cpi <= PMW3610_MAX_CPI) {
+        rt_cpi = cpi; /* 次に動きを読むときにセンサーへ反映される（set_cpi_if_needed） */
+    }
+}
+
+void pmw3610_runtime_set_scroll_tick(uint32_t tick) {
+    if (tick > 0) {
+        rt_scroll_tick = tick;
+    }
+}
+
+void pmw3610_runtime_set_automouse(bool on, uint32_t timeout_ms) {
+    rt_automouse_ms = timeout_ms;
+    rt_automouse_on = on;
+#if AUTOMOUSE_LAYER > 0
+    if (!on && automouse_triggered) {
+        k_timer_stop(&automouse_layer_timer);
+        deactivate_automouse_layer(&automouse_layer_timer);
+    }
+#endif
 }
