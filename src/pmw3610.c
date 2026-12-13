@@ -1090,6 +1090,18 @@ void pmw3610_runtime_set_squal_min(uint8_t squal_min) { rt_squal_min = squal_min
 
 void pmw3610_runtime_set_jitter(uint8_t counts) { rt_jitter = counts; }
 
+int pmw3610_diag_read_pixels(const struct device *dev, uint8_t *avg, uint8_t *max, uint8_t *min) {
+    struct pixart_data *data = dev->data;
+    if (!data->ready) {
+        return -EBUSY;
+    }
+    /* 読むだけ（センサーの設定は変えない）。動きの読み取りと同じシステムのワークキューから呼ぶこと */
+    int err = reg_read(dev, PMW3610_REG_PIX_AVG, avg);
+    err = err ? err : reg_read(dev, PMW3610_REG_PIX_MAX, max);
+    err = err ? err : reg_read(dev, PMW3610_REG_PIX_MIN, min);
+    return err;
+}
+
 int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q) {
     struct pixart_data *data = dev->data;
     unsigned int key = irq_lock(); /* 動きの読み取り（ワークキュー）と取り合わないように */

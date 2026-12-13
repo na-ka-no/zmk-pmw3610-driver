@@ -35,3 +35,7 @@ struct pmw3610_quality {
     bool smart_active;    /* 賢い補正が今かかっているか */
 };
 int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q);
+
+/* 今の画像の画素の値（平均・最大・最小。PIX_AVG / PIX_MAX / PIX_MIN レジスタ）。読むだけ。
+ * センサーの動きの読み取りと同じスレッド（システムのワークキュー）から呼ぶこと */
+int pmw3610_diag_read_pixels(const struct device *dev, uint8_t *avg, uint8_t *max, uint8_t *min);
