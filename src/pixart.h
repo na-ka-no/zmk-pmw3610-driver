@@ -50,6 +50,13 @@ struct pixart_data {
 
     // for pmw3610 smart algorithm
     bool sw_smart_flag;
+
+    // 診断用（pmw3610_diag.h）
+    uint8_t product_id;
+    uint32_t irq_count;
+    uint32_t report_count;
+    int last_report_err;
+    bool edge_irq; // true: 動きの割り込みをエッジ（変化の瞬間）で受ける / false: レベル（低い間ずっと）
 };
 
 // ball action config data structure

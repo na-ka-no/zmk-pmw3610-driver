@@ -288,6 +288,7 @@ static int check_product_id(const struct device *dev) {
         LOG_ERR("Cannot obtain product id");
         return err;
     }
+    ((struct pixart_data *)dev->data)->product_id = product_id;
 
     if (product_id != PMW3610_PRODUCT_ID) {
         LOG_ERR("Incorrect product id 0x%x (expecting 0x%x)!", product_id, PMW3610_PRODUCT_ID);
@@ -420,10 +421,18 @@ static int set_downshift_time(const struct device *dev, uint8_t reg_addr, uint32
 
 static void set_interrupt(const struct device *dev, const bool en) {
     const struct pixart_config *config = dev->config;
-    int ret = gpio_pin_interrupt_configure_dt(&config->irq_gpio,
-                                              en ? GPIO_INT_LEVEL_ACTIVE : GPIO_INT_DISABLE);
+    struct pixart_data *data = dev->data;
+    gpio_flags_t mode = GPIO_INT_DISABLE;
+    if (en) {
+        mode = data->edge_irq ? GPIO_INT_EDGE_TO_ACTIVE : GPIO_INT_LEVEL_ACTIVE;
+    }
+    int ret = gpio_pin_interrupt_configure_dt(&config->irq_gpio, mode);
     if (ret < 0) {
         LOG_ERR("can't set interrupt");
+    }
+    /* エッジ方式では、有効にした時点ですでに動きの信号が出ていると変化が来ないので、ここで拾う */
+    if (en && data->edge_irq && gpio_pin_get_dt(&config->irq_gpio) > 0) {
+        k_work_submit(&data->trigger_work);
     }
 }
 
@@ -792,6 +801,7 @@ static void pmw3610_gpio_callback(const struct device *gpiob, struct gpio_callba
     struct pixart_data *data = CONTAINER_OF(cb, struct pixart_data, irq_gpio_cb);
     const struct device *dev = data->dev;
 
+    data->irq_count++;
     set_interrupt(dev, false);
 
     // submit the real handler work
@@ -802,7 +812,8 @@ static void pmw3610_work_callback(struct k_work *work) {
     struct pixart_data *data = CONTAINER_OF(work, struct pixart_data, trigger_work);
     const struct device *dev = data->dev;
 
-    pmw3610_report_data(dev);
+    data->last_report_err = pmw3610_report_data(dev);
+    data->report_count++;
     set_interrupt(dev, true);
 }
 
@@ -942,3 +953,43 @@ DT_INST_FOREACH_CHILD(0, BALL_ACTIONS_INST)
                           CONFIG_SENSOR_INIT_PRIORITY, NULL);
 
 DT_INST_FOREACH_STATUS_OKAY(PMW3610_DEFINE)
+
+/* ------------------------------------------------------------------------- */
+/* 診断用の関数（pmw3610_diag.h）                                            */
+/* ------------------------------------------------------------------------- */
+#include <pmw3610_diag.h>
+
+int pmw3610_diag_get(const struct device *dev, struct pmw3610_diag *d) {
+    struct pixart_data *data = dev->data;
+    const struct pixart_config *config = dev->config;
+    d->init_step = data->async_init_step;
+    d->init_err = data->err;
+    d->ready = data->ready;
+    d->product_id = data->product_id;
+    d->irq_count = data->irq_count;
+    d->report_count = data->report_count;
+    d->last_report_err = data->last_report_err;
+    d->motion_pin_active = gpio_pin_get_dt(&config->irq_gpio);
+    d->edge_irq = data->edge_irq;
+    return 0;
+}
+
+int pmw3610_diag_set_edge_irq(const struct device *dev, bool edge) {
+    struct pixart_data *data = dev->data;
+    set_interrupt(dev, false);
+    data->edge_irq = edge;
+    if (data->ready) {
+        set_interrupt(dev, true);
+    }
+    return 0;
+}
+
+int pmw3610_diag_restart(const struct device *dev) {
+    struct pixart_data *data = dev->data;
+    set_interrupt(dev, false);
+    data->ready = false;
+    data->err = 0;
+    data->async_init_step = 0;
+    k_work_schedule(&data->init_work, K_MSEC(async_init_delay[0]));
+    return 0;
+}
