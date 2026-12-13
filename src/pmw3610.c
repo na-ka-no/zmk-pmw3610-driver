@@ -75,7 +75,16 @@ static uint32_t rt_cpi = CONFIG_PMW3610_CPI;
 static uint32_t rt_scroll_tick = CONFIG_PMW3610_SCROLL_TICK;
 static bool rt_automouse_on = true;
 static uint32_t rt_automouse_ms = CONFIG_PMW3610_AUTOMOUSE_TIMEOUT_MS;
-static bool rt_smart = IS_ENABLED(CONFIG_PMW3610_SMART_ALGORITHM);
+/* 賢い補正（データシートの「表面の対応範囲を広げるアルゴリズム」）
+ * 0 = 何もしない、1 = 自動（データシートどおり）、2 = 常に有効（0x00）、3 = 常に無効（0x80） */
+static uint8_t rt_smart_mode = IS_ENABLED(CONFIG_PMW3610_SMART_ALGORITHM) ? 1 : 0;
+static bool rt_force_awake = IS_ENABLED(CONFIG_PMW3610_FORCE_AWAKE);
+static const struct device *rt_dev; /* 実行中の変更をすぐ反映するため */
+
+/* PERFORMANCE レジスタの値：休止させないなら Force awake（0xF?）、あとは Kconfig の読み取り間隔 */
+static uint8_t performance_value(void) {
+    return (rt_force_awake ? 0xF0 : 0x00) | PMW3610_POLLING_RATE_VALUE;
+}
 static uint8_t rt_squal_min = 0;  /* 0 = 捨てない */
 static uint8_t rt_jitter = 0;     /* 0 = フィルターなし */
 
@@ -510,8 +519,8 @@ static int pmw3610_async_init_configure(const struct device *dev) {
 
     // set performace register: run mode, vel_rate, poshi_rate, poslo_rate
     if (!err) {
-        err = reg_write(dev, PMW3610_REG_PERFORMANCE, PMW3610_PERFORMANCE_VALUE);
-        LOG_INF("Set performance register (reg value 0x%x)", PMW3610_PERFORMANCE_VALUE);
+        err = reg_write(dev, PMW3610_REG_PERFORMANCE, performance_value());
+        LOG_INF("Set performance register (reg value 0x%x)", performance_value());
     }
 
     // required downshift and rate registers
@@ -726,19 +735,39 @@ static int pmw3610_report_data(const struct device *dev) {
     }
     data->q_reads++;
 
-    /* 賢い補正（データシートの実装どおり。暗い・遠い面でシャッターが長くなったら切り替える） */
-    if (rt_smart) {
-        if (data->sw_smart_flag && shutter < 45) {
-            reg_write(dev, 0x32, 0x00);
-            data->sw_smart_flag = false;
+    /* 賢い補正。データシートの疑似コード：シャッターの上位バイトが 0 で、
+     *   下位バイト < 45（明るい面）→ 0x32 に 0x00（"Smart enable"）
+     *   下位バイト > 45（暗い面）  → 0x32 に 0x80（"Smart disable"）
+     * 対象の面の例として、データシートは御影石やタイルを挙げている */
+    {
+        uint8_t sh_hi = buf[PMW3610_SHUTTER_H_POS] & 0x01, sh_lo = buf[PMW3610_SHUTTER_L_POS];
+        bool want_disable = data->sw_smart_flag;
+        switch (rt_smart_mode) {
+        case 1:
+            if (data->sw_smart_flag && sh_hi == 0 && sh_lo < 45) {
+                want_disable = false;
+            } else if (!data->sw_smart_flag && sh_hi == 0 && sh_lo > 45) {
+                want_disable = true;
+            }
+            break;
+        case 2:
+            want_disable = false;
+            break;
+        case 3:
+            want_disable = true;
+            break;
+        default:
+            break;
         }
-        if (!data->sw_smart_flag && shutter > 45) {
-            reg_write(dev, 0x32, 0x80);
-            data->sw_smart_flag = true;
+        /* 書くのは、状態が変わるときと、固定のモードでまだ一度も書いていないときだけ */
+        bool changed = want_disable != data->sw_smart_flag;
+        bool first_forced = rt_smart_mode >= 2 && data->smart_state == 0;
+        uint8_t want_state = want_disable ? 2 : 1;
+        if (rt_smart_mode != 0 && (changed || first_forced)) {
+            reg_write(dev, 0x32, want_disable ? 0x80 : 0x00);
+            data->sw_smart_flag = want_disable;
+            data->smart_state = want_state;
         }
-    } else if (data->sw_smart_flag) {
-        reg_write(dev, 0x32, 0x00);
-        data->sw_smart_flag = false;
     }
 
     /* 見え方が悪いときの動きは捨てる（ボールが浮いた・離れすぎたときのブレ対策） */
@@ -924,6 +953,7 @@ static int pmw3610_init_irq(const struct device *dev) {
 }
 
 static int pmw3610_init(const struct device *dev) {
+    rt_dev = dev;
     LOG_INF("Start initializing...");
 
     struct pixart_data *data = dev->data;
@@ -1060,6 +1090,8 @@ int pmw3610_diag_set_edge_irq(const struct device *dev, bool edge) {
 int pmw3610_diag_restart(const struct device *dev) {
     struct pixart_data *data = dev->data;
     set_interrupt(dev, false);
+    data->sw_smart_flag = false; /* センサーを初期化し直すので 0x32 も初期値に戻る */
+    data->smart_state = 0;
     data->ready = false;
     data->err = 0;
     data->async_init_step = 0;
@@ -1084,7 +1116,18 @@ void pmw3610_runtime_set_scroll_tick(uint32_t tick) {
     }
 }
 
-void pmw3610_runtime_set_smart(bool on) { rt_smart = on; /* 次に動きを読むときに反映 */ }
+void pmw3610_runtime_set_smart_mode(uint8_t mode) {
+    rt_smart_mode = mode <= 3 ? mode : 1; /* 次に動きを読むときに反映 */
+}
+
+void pmw3610_runtime_set_force_awake(bool on) {
+    rt_force_awake = on;
+    /* 起動済みならすぐ書く（設定アプリの命令はセンサーの読み取りと同じワークキューで動く）。
+     * 起動前なら、起動処理の最後で書かれる */
+    if (rt_dev && ((struct pixart_data *)rt_dev->data)->ready) {
+        reg_write(rt_dev, PMW3610_REG_PERFORMANCE, performance_value());
+    }
+}
 
 void pmw3610_runtime_set_squal_min(uint8_t squal_min) { rt_squal_min = squal_min; }
 
@@ -1099,6 +1142,55 @@ int pmw3610_diag_read_pixels(const struct device *dev, uint8_t *avg, uint8_t *ma
     int err = reg_read(dev, PMW3610_REG_PIX_AVG, avg);
     err = err ? err : reg_read(dev, PMW3610_REG_PIX_MAX, max);
     err = err ? err : reg_read(dev, PMW3610_REG_PIX_MIN, min);
+    return err;
+}
+
+/* ---- センサーの画像（22×22）の取得。データシートの Frame Capture の手順どおり ---- */
+int pmw3610_diag_capture_frame(const struct device *dev, uint8_t *pixels) {
+    struct pixart_data *data = dev->data;
+    const struct pixart_config *config = dev->config;
+    if (!data->ready) {
+        return -EBUSY;
+    }
+    /* 取得中は動きの読み取りを止める（取得後はセンサーの全体の初期化が必要） */
+    set_interrupt(dev, false);
+    data->ready = false;
+
+    int err = reg_write(dev, PMW3610_REG_PERFORMANCE, 0xF1); /* 1. 休止モードを止める */
+    if (!err) {
+        err = _reg_write(dev, PMW3610_REG_SPI_CLK_ON_REQ, PMW3610_SPI_CLOCK_CMD_ENABLE); /* 2. */
+        k_busy_wait(300);
+    }
+    if (!err) {
+        err = _reg_write(dev, 0x32, 0x10); /* 3. テストクロックを入れる */
+    }
+    if (!err) {
+        err = _reg_write(dev, PMW3610_REG_FRAME_GRAB, 0x80); /* 4. 画像の取得を始める */
+    }
+    if (!err) {
+        k_msleep(10); /* 5. */
+        /* 6〜7. BURST_READ を読み、そのまま 484 画素ぶん続けて読む */
+        err = spi_cs_ctrl(dev, true);
+        if (!err) {
+            uint8_t reg = PMW3610_REG_MOTION_BURST;
+            const struct spi_buf tx_buf = {.buf = &reg, .len = 1};
+            const struct spi_buf_set tx = {.buffers = &tx_buf, .count = 1};
+            err = spi_write_dt(&config->bus, &tx);
+            if (!err) {
+                k_busy_wait(T_SRAD_MOTBR);
+                const struct spi_buf rx_buf = {.buf = pixels, .len = PMW3610_FRAME_PIXELS};
+                const struct spi_buf_set rx = {.buffers = &rx_buf, .count = 1};
+                err = spi_read_dt(&config->bus, &rx);
+            }
+            spi_cs_ctrl(dev, false);
+            k_busy_wait(T_BEXIT);
+        }
+    }
+    for (int i = 0; i < PMW3610_FRAME_PIXELS; i++) {
+        pixels[i] &= 0x7F; /* 画素の値は下位7ビット */
+    }
+    /* 動きの読み取りに戻すには全体の初期化が必要（データシート） */
+    pmw3610_diag_restart(dev);
     return err;
 }
 
@@ -1184,7 +1276,7 @@ int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *
     q->shutter_max = data->q_shutter_max;
     q->reads = data->q_reads;
     q->dropped = data->q_dropped;
-    q->smart_active = data->sw_smart_flag;
+    q->smart_state = data->smart_state;
     data->q_reads = 0;
     data->q_dropped = 0;
     irq_unlock(key);

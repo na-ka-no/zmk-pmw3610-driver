@@ -102,6 +102,7 @@ extern "C" {
 #define PMW3610_Y_L_POS 2
 #define PMW3610_XY_H_POS 3
 #define PMW3610_SQUAL_POS 4
+#define PMW3610_FRAME_PIXELS 484 /* 22×22 */
 #define PMW3610_SHUTTER_H_POS 5
 #define PMW3610_SHUTTER_L_POS 6
 

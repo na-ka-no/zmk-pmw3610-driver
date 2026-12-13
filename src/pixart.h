@@ -49,7 +49,10 @@ struct pixart_data {
     int err;              // error code during async init
 
     // for pmw3610 smart algorithm
+    // データシートの疑似コードの flag と同じ意味：true = 0x32 に 0x80（補正を無効）を書いた状態
     bool sw_smart_flag;
+    // 0x32 に最後に書いた状態（0 = まだ書いていない、1 = 0x00 有効、2 = 0x80 無効）。再起動で 0
+    uint8_t smart_state;
 
     // 診断用（pmw3610_diag.h）
     uint8_t product_id;

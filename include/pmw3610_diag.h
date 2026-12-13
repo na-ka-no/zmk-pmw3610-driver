@@ -32,7 +32,7 @@ struct pmw3610_quality {
     uint16_t shutter_max;
     uint32_t reads;       /* 動きを読んだ回数（0 なら最小最大は無効） */
     uint32_t dropped;     /* 見え方が悪いとして捨てた回数 */
-    bool smart_active;    /* 賢い補正が今かかっているか */
+    uint8_t smart_state;  /* 賢い補正：0 = まだ書いていない、1 = 有効（0x00）、2 = 無効（0x80） */
 };
 int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q);
 
@@ -54,3 +54,8 @@ int pmw3610_laser_get(const struct device *dev, struct pmw3610_laser *l);
 /* 実験用（CONFIG_PMW3610_LASER_EXPERIMENT のときだけある）。
  * 説明のない2ビットを切り替える。異常が出たら元に戻して -EIO。保存しない（センサーの再起動で戻る） */
 int pmw3610_laser_set_rbin(const struct device *dev, bool r_bin_sel_reg, bool compl_rbin_sel);
+
+/* センサーの画像（22×22 = 484 画素、各 0〜127）を取る。取得のあとセンサーを初期化し直すので、
+ * 少しの間トラックボールが止まる。システムのワークキューから呼ぶこと */
+#define PMW3610_FRAME_PIXEL_COUNT 484
+int pmw3610_diag_capture_frame(const struct device *dev, uint8_t *pixels);
