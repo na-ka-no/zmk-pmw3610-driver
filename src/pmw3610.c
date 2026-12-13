@@ -1102,6 +1102,78 @@ int pmw3610_diag_read_pixels(const struct device *dev, uint8_t *avg, uint8_t *ma
     return err;
 }
 
+/* ---- レーザー関係のレジスタ（読むのはいつでも、切り替えは実験用の設定のときだけ） ---- */
+
+static int page1_read_laser(const struct device *dev, uint8_t *vcsel, uint8_t *lsr) {
+    int err = reg_write(dev, PMW3610_REG_SPI_PAGE0, PMW3610_PAGE_SELECT_1);
+    if (!err) {
+        err = reg_read(dev, PMW3610_P1_VCSEL_CTL, vcsel);
+    }
+    if (!err) {
+        err = reg_read(dev, PMW3610_P1_LSR_CONTROL, lsr);
+    }
+    /* 失敗してもページ0に戻す */
+    int err2 = reg_write(dev, PMW3610_REG_SPI_PAGE0, PMW3610_PAGE_SELECT_0);
+    return err ? err : err2;
+}
+
+int pmw3610_laser_get(const struct device *dev, struct pmw3610_laser *l) {
+    struct pixart_data *data = dev->data;
+    if (!data->ready) {
+        return -EBUSY;
+    }
+    uint8_t motion = 0;
+    int err = page1_read_laser(dev, &l->vcsel_ctl, &l->lsr_control);
+    if (!err) {
+        err = reg_read(dev, PMW3610_REG_MOTION, &motion);
+    }
+    l->lp_valid = !!(motion & PMW3610_MOTION_LP_VALID);
+    l->fault = !!(motion & PMW3610_MOTION_LSR_FAULT);
+    l->experiment = IS_ENABLED(CONFIG_PMW3610_LASER_EXPERIMENT);
+    return err;
+}
+
+#if IS_ENABLED(CONFIG_PMW3610_LASER_EXPERIMENT)
+static int page1_write_laser(const struct device *dev, uint8_t vcsel, uint8_t lsr) {
+    const uint8_t addr[] = {PMW3610_REG_SPI_PAGE0, PMW3610_P1_VCSEL_CTL, PMW3610_P1_LSR_CONTROL,
+                            PMW3610_REG_SPI_PAGE0};
+    const uint8_t val[] = {PMW3610_PAGE_SELECT_1, vcsel, lsr, PMW3610_PAGE_SELECT_0};
+    return burst_write(dev, addr, val, ARRAY_SIZE(addr));
+}
+
+int pmw3610_laser_set_rbin(const struct device *dev, bool r_bin_sel_reg, bool compl_rbin_sel) {
+    struct pixart_data *data = dev->data;
+    if (!data->ready) {
+        return -EBUSY;
+    }
+    uint8_t vcsel, lsr;
+    int err = page1_read_laser(dev, &vcsel, &lsr);
+    if (err) {
+        return err;
+    }
+    /* 説明のある2ビットだけを変える。ほかのビット（予約）は読んだ値のまま。レーザーを止めるビットは必ず 0 */
+    uint8_t new_vcsel = (vcsel & ~PMW3610_COMPL_RBIN_SEL) | (compl_rbin_sel ? PMW3610_COMPL_RBIN_SEL : 0);
+    uint8_t new_lsr = (lsr & ~(PMW3610_R_BIN_SEL_REG | PMW3610_LASER_DISABLE)) |
+                      (r_bin_sel_reg ? PMW3610_R_BIN_SEL_REG : 0);
+    LOG_WRN("EXPERIMENT: laser bits VCSEL_CTL 0x%02x->0x%02x LSR_CONTROL 0x%02x->0x%02x", vcsel,
+            new_vcsel, lsr, new_lsr);
+    err = page1_write_laser(dev, new_vcsel, new_lsr);
+    if (err) {
+        return err;
+    }
+    k_msleep(20);
+    /* レーザーの異常・出力無効が出たら、すぐ元の値に戻す */
+    uint8_t motion = 0;
+    err = reg_read(dev, PMW3610_REG_MOTION, &motion);
+    if (err || (motion & PMW3610_MOTION_LSR_FAULT) || !(motion & PMW3610_MOTION_LP_VALID)) {
+        LOG_ERR("EXPERIMENT: laser fault/invalid after change (motion 0x%02x), reverting", motion);
+        page1_write_laser(dev, vcsel, lsr);
+        return -EIO;
+    }
+    return 0;
+}
+#endif
+
 int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *q) {
     struct pixart_data *data = dev->data;
     unsigned int key = irq_lock(); /* 動きの読み取り（ワークキュー）と取り合わないように */

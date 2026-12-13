@@ -68,6 +68,18 @@ extern "C" {
 #define PMW3610_REG_LSR_CONTROL 0x9F
 #define PMW3610_REG_SPI_PAGE1 0xFF
 
+/* ページ1のレジスタを読み書きするときのアドレス（データシートの 0x9E 等から最上位ビットを除いたもの。
+ * 書き込み時は SPI_WRITE_BIT が付いて 0x9E 等になる）。ページは SPI_PAGE0 に 0xFF / 0x00 を書いて切り替える */
+#define PMW3610_P1_VCSEL_CTL (PMW3610_REG_VCSEL_CTL & 0x7F)
+#define PMW3610_P1_LSR_CONTROL (PMW3610_REG_LSR_CONTROL & 0x7F)
+#define PMW3610_PAGE_SELECT_1 0xFF
+#define PMW3610_PAGE_SELECT_0 0x00
+#define PMW3610_COMPL_RBIN_SEL BIT(7) /* VCSEL_CTL のビット7（データシートに説明なし） */
+#define PMW3610_R_BIN_SEL_REG BIT(7)  /* LSR_CONTROL のビット7（データシートに説明なし） */
+#define PMW3610_LASER_DISABLE BIT(0)  /* LSR_CONTROL のビット0：1 でレーザーを止める（使わない） */
+#define PMW3610_MOTION_LP_VALID BIT(3)  /* MOTION のビット3：レーザー出力が有効 */
+#define PMW3610_MOTION_LSR_FAULT BIT(2) /* MOTION のビット2：-VCSEL 端子の短絡 */
+
 /* Sensor identification values */
 #define PMW3610_PRODUCT_ID 0x3E
 

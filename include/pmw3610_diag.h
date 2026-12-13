@@ -39,3 +39,18 @@ int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *
 /* 今の画像の画素の値（平均・最大・最小。PIX_AVG / PIX_MAX / PIX_MIN レジスタ）。読むだけ。
  * センサーの動きの読み取りと同じスレッド（システムのワークキュー）から呼ぶこと */
 int pmw3610_diag_read_pixels(const struct device *dev, uint8_t *avg, uint8_t *max, uint8_t *min);
+
+/* レーザー関係のレジスタ（データシート PMS0003-PMW3610DM-SUDU-DS-R2.4）。
+ * 読むのはいつでもできる。システムのワークキューから呼ぶこと */
+struct pmw3610_laser {
+    uint8_t vcsel_ctl;   /* 0x9E（ビット7 = COMPL_RBIN_SEL、説明なし） */
+    uint8_t lsr_control; /* 0x9F（ビット7 = R_BIN_SEL_REG、説明なし／ビット0 = レーザー停止） */
+    bool lp_valid;       /* MOTION ビット3：レーザー出力が有効 */
+    bool fault;          /* MOTION ビット2：-VCSEL 端子の短絡 */
+    bool experiment;     /* 切り替えができるファームか（CONFIG_PMW3610_LASER_EXPERIMENT） */
+};
+int pmw3610_laser_get(const struct device *dev, struct pmw3610_laser *l);
+
+/* 実験用（CONFIG_PMW3610_LASER_EXPERIMENT のときだけある）。
+ * 説明のない2ビットを切り替える。異常が出たら元に戻して -EIO。保存しない（センサーの再起動で戻る） */
+int pmw3610_laser_set_rbin(const struct device *dev, bool r_bin_sel_reg, bool compl_rbin_sel);

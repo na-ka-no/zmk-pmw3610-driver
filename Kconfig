@@ -173,6 +173,17 @@ config PMW3610_BALL_ACTION_TICK
     help
         Ball action tick value. Higher values require more movement to trigger a ball action.
 
+config PMW3610_LASER_EXPERIMENT
+    bool "EXPERIMENTAL: allow switching the undocumented laser calibration (R_BIN) bits at runtime"
+    default n
+    help
+      実験用。データシート（PMS0003-PMW3610DM-SUDU-DS-R2.4）で説明のない2つのビット
+      （VCSEL_CTL 0x9E の COMPL_RBIN_SEL、LSR_CONTROL 0x9F の R_BIN_SEL_REG）を、
+      実行中に切り替えられるようにする。レーザーの出力が変わる可能性がある。
+      データシートは、ソフトでレーザー出力を上げると目の安全基準（Class 1）を超えうると警告している。
+      変更はセンサーの電源が切れるか再起動すると元に戻る（保存しない）。
+      販売・配布するファームでは有効にしないこと。
+
 module = PMW3610
 module-str = PMW3610
 source "${ZEPHYR_BASE}/subsys/logging/Kconfig.template.log_config"
