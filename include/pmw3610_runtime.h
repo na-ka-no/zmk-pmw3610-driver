@@ -12,6 +12,16 @@ void pmw3610_runtime_set_cpi(uint32_t cpi);
 void pmw3610_runtime_set_scroll_tick(uint32_t tick);
 /* オートマウスレイヤーのオン/オフと、外れるまでの時間（ms） */
 void pmw3610_runtime_set_automouse(bool on, uint32_t timeout_ms);
+/* オートマウスレイヤーにするレイヤーの番号（0 以下 = 使わない）。初期値はデバイスツリーの automouse-layer */
+#define PMW3610_RUNTIME_HAS_LAYERS 1
+void pmw3610_runtime_set_automouse_layer(int layer);
+/* スクロールにするレイヤーと向き。レイヤーごとに 2 ビット（レイヤー n は 2n ビット目から、16 レイヤーまで）。
+ * 初期値はデバイスツリーの scroll-layers（すべて縦横） */
+#define PMW3610_SCROLL_OFF 0
+#define PMW3610_SCROLL_BOTH 1
+#define PMW3610_SCROLL_V_ONLY 2
+#define PMW3610_SCROLL_H_ONLY 3
+void pmw3610_runtime_set_scroll_modes(uint32_t modes);
 /* 賢い補正（データシートの「表面の対応範囲を広げるアルゴリズム」）の動かし方。
  * 0 = 何もしない、1 = 自動（データシートどおり。明るい面で有効、暗い面で無効）、
  * 2 = 常に有効、3 = 常に無効。初期値は Kconfig（SMART_ALGORITHM なら 1） */

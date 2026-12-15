@@ -23,6 +23,7 @@
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
+#include <pmw3610_runtime.h>
 #include "pmw3610.h"
 
 #include <zephyr/logging/log.h>
@@ -86,6 +87,17 @@ static uint8_t performance_value(void) {
     return (rt_force_awake ? 0xF0 : 0x00) | PMW3610_POLLING_RATE_VALUE;
 }
 static uint8_t rt_squal_min = 0;  /* 0 = 捨てない */
+
+/* オートマウスレイヤー（0 以下 = 使わない）。初期値はデバイスツリーの automouse-layer */
+static int rt_automouse_layer = DT_PROP(DT_DRV_INST(0), automouse_layer);
+
+/* スクロールにするレイヤーと向き。レイヤーごとに 2 ビット（レイヤー n は 2n ビット目から）
+ *   0 = スクロールにしない、1 = 縦横、2 = 縦だけ、3 = 横だけ
+ * 初期値はデバイスツリーの scroll-layers（すべて縦横） */
+#define SCROLL_LAYER_BIT(node, prop, idx) | (1u << (2 * DT_PROP_BY_IDX(node, prop, idx)))
+static uint32_t rt_scroll_modes =
+    0 DT_FOREACH_PROP_ELEM(DT_DRV_INST(0), scroll_layers, SCROLL_LAYER_BIT);
+static uint8_t scroll_axis = PMW3610_SCROLL_BOTH; /* いまのスクロールレイヤーの向き */
 static uint8_t rt_jitter = 0;     /* 0 = フィルターなし */
 
 /* 小さな動きのフィルター：動き始めは、この時間内の合計が rt_jitter を超えたときだけ通す */
@@ -585,34 +597,47 @@ static void pmw3610_async_init(struct k_work *work) {
     }
 }
 
-#define AUTOMOUSE_LAYER (DT_PROP(DT_DRV_INST(0), automouse_layer))
-#if AUTOMOUSE_LAYER > 0
 struct k_timer automouse_layer_timer;
 static bool automouse_triggered = false;
+static int automouse_active_layer; /* 実際に有効にしたレイヤー（途中で設定が変わっても、これを外す） */
 
 static void activate_automouse_layer() {
     automouse_triggered = true;
-    zmk_keymap_layer_activate(AUTOMOUSE_LAYER, false);
+    automouse_active_layer = rt_automouse_layer;
+    zmk_keymap_layer_activate(automouse_active_layer, false);
     k_timer_start(&automouse_layer_timer, K_MSEC(rt_automouse_ms), K_NO_WAIT);
 }
 
 static void deactivate_automouse_layer(struct k_timer *timer) {
     automouse_triggered = false;
-    zmk_keymap_layer_deactivate(AUTOMOUSE_LAYER, false);
+    zmk_keymap_layer_deactivate(automouse_active_layer, false);
 }
 
 K_TIMER_DEFINE(automouse_layer_timer, deactivate_automouse_layer, NULL);
-#endif
+
+/* いちばん上で有効なレイヤーの ID。
+ * zmk_keymap_highest_layer_active() は「並び順の位置」を返すが、レイヤーを有効にする関数や
+ * デバイスツリー・設定アプリのレイヤー番号は「ID」。設定アプリでレイヤーを並べ替えると両者がずれるので、ID にそろえる */
+static zmk_keymap_layer_id_t highest_layer_id(void) {
+    return zmk_keymap_layer_index_to_id(zmk_keymap_highest_layer_active());
+}
+
+/* 動いたときにオートマウスレイヤーへ移るか */
+static bool automouse_should_activate(int16_t movement_size) {
+    return rt_automouse_layer > 0 && rt_automouse_on &&
+           (automouse_triggered || highest_layer_id() != rt_automouse_layer) &&
+           movement_size > CONFIG_PMW3610_MOVEMENT_THRESHOLD;
+}
 
 int ball_action_idx = -1;
 static enum pixart_input_mode get_input_mode_for_current_layer(const struct device *dev) {
     const struct pixart_config *config = dev->config;
-    uint8_t curr_layer = zmk_keymap_highest_layer_active();
+    uint8_t curr_layer = highest_layer_id();
     ball_action_idx = -1;
-    for (size_t i = 0; i < config->scroll_layers_len; i++) {
-        if (curr_layer == config->scroll_layers[i]) {
-            return SCROLL;
-        }
+    uint8_t sm = curr_layer < 16 ? (rt_scroll_modes >> (2 * curr_layer)) & 3 : 0;
+    if (sm) {
+        scroll_axis = sm;
+        return SCROLL;
     }
     for (size_t i = 0; i < config->snipe_layers_len; i++) {
         if (curr_layer == config->snipe_layers[i]) {
@@ -676,15 +701,6 @@ static int pmw3610_report_data(const struct device *dev) {
     int16_t x = 0;
     int16_t y = 0;
 
-#if AUTOMOUSE_LAYER > 0
-    if (input_mode == MOVE &&
-        rt_automouse_on &&
-        (automouse_triggered || zmk_keymap_highest_layer_active() != AUTOMOUSE_LAYER) &&
-        (abs(x) + abs(y) > CONFIG_PMW3610_MOVEMENT_THRESHOLD)
-    ) {
-        activate_automouse_layer();
-    }
-#endif
 
     int err = motion_burst_read(dev, buf, sizeof(buf));
     if (err) {
@@ -828,21 +844,19 @@ static int pmw3610_report_data(const struct device *dev) {
 
     if (x != 0 || y != 0) {
         if (input_mode == MOVE || input_mode == SNIPE) {
-#if AUTOMOUSE_LAYER > 0
-            // トラックボールの動きの大きさを計算
-            int16_t movement_size = abs(x) + abs(y);
-            if (input_mode == MOVE &&
-                rt_automouse_on &&
-        (automouse_triggered || zmk_keymap_highest_layer_active() != AUTOMOUSE_LAYER) &&
-                movement_size > CONFIG_PMW3610_MOVEMENT_THRESHOLD) {
+            if (input_mode == MOVE && automouse_should_activate(abs(x) + abs(y))) {
                 activate_automouse_layer();
             }
-#endif
             input_report_rel(dev, INPUT_REL_X, x, false, K_FOREVER);
             input_report_rel(dev, INPUT_REL_Y, y, true, K_FOREVER);
         } else if (input_mode == SCROLL) {
-            data->scroll_delta_x += x;
-            data->scroll_delta_y += y;
+            /* 縦だけ・横だけのレイヤーでは、もう一方の向きの動きは使わない */
+            if (scroll_axis != PMW3610_SCROLL_H_ONLY) {
+                data->scroll_delta_y += y;
+            }
+            if (scroll_axis != PMW3610_SCROLL_V_ONLY) {
+                data->scroll_delta_x += x;
+            }
             if (abs(data->scroll_delta_y) > rt_scroll_tick) {
                 input_report_rel(dev, INPUT_REL_WHEEL,
                                  data->scroll_delta_y > 0 ? PMW3610_SCROLL_Y_NEGATIVE : PMW3610_SCROLL_Y_POSITIVE,
@@ -1286,10 +1300,21 @@ int pmw3610_diag_take_quality(const struct device *dev, struct pmw3610_quality *
 void pmw3610_runtime_set_automouse(bool on, uint32_t timeout_ms) {
     rt_automouse_ms = timeout_ms;
     rt_automouse_on = on;
-#if AUTOMOUSE_LAYER > 0
     if (!on && automouse_triggered) {
         k_timer_stop(&automouse_layer_timer);
         deactivate_automouse_layer(&automouse_layer_timer);
     }
-#endif
 }
+
+void pmw3610_runtime_set_automouse_layer(int layer) {
+    if (layer == rt_automouse_layer) {
+        return;
+    }
+    if (automouse_triggered) { /* 前のレイヤーに入ったままにしない */
+        k_timer_stop(&automouse_layer_timer);
+        deactivate_automouse_layer(&automouse_layer_timer);
+    }
+    rt_automouse_layer = layer;
+}
+
+void pmw3610_runtime_set_scroll_modes(uint32_t modes) { rt_scroll_modes = modes; }

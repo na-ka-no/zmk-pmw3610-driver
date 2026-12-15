@@ -12,12 +12,16 @@ properties:
   scroll-layers:
     type: array
     default: []
+    description: |
+      スクロールにするレイヤー（初期値。実行中は pmw3610_runtime_set_scroll_modes で変えられる）
   snipe-layers:
     type: array
     default: []
   automouse-layer:
     type: int
     default: -1
+    description: |
+      オートマウスレイヤー（初期値。-1 = 使わない。実行中は pmw3610_runtime_set_automouse_layer で変えられる）
 
 child-binding:
   description: "Invoke behaviors when the track ball is moved on specific layers"
