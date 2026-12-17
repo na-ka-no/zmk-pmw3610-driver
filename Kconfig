@@ -123,6 +123,7 @@ config PMW3610_REST3_SAMPLE_TIME_MS
       Minimum value is 10.
       No optimal value provided by datasheet.
 
+# 初期値。実行中は pmw3610_runtime_set_orientation で変えられる
 choice
     prompt "Select PMW3610 sensor orientation"
     default PMW3610_ORIENTATION_0

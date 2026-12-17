@@ -22,6 +22,10 @@ void pmw3610_runtime_set_automouse_layer(int layer);
 #define PMW3610_SCROLL_V_ONLY 2
 #define PMW3610_SCROLL_H_ONLY 3
 void pmw3610_runtime_set_scroll_modes(uint32_t modes);
+/* センサーの取り付けの向き：時計回りに 90° 単位（0 = 0°、1 = 90°、2 = 180°、3 = 270°）。
+ * 初期値は CONFIG_PMW3610_ORIENTATION_*。INVERT_X / INVERT_Y はこのあとに効く */
+#define PMW3610_RUNTIME_HAS_ORIENTATION 1
+void pmw3610_runtime_set_orientation(uint8_t quarter_turns);
 /* 賢い補正（データシートの「表面の対応範囲を広げるアルゴリズム」）の動かし方。
  * 0 = 何もしない、1 = 自動（データシートどおり。明るい面で有効、暗い面で無効）、
  * 2 = 常に有効、3 = 常に無効。初期値は Kconfig（SMART_ALGORITHM なら 1） */

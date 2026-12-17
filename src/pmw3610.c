@@ -88,6 +88,12 @@ static uint8_t performance_value(void) {
 }
 static uint8_t rt_squal_min = 0;  /* 0 = 捨てない */
 
+/* センサーの取り付けの向き（時計回りに 90° 単位、0〜3）。初期値は CONFIG_PMW3610_ORIENTATION_* */
+static uint8_t rt_orientation = IS_ENABLED(CONFIG_PMW3610_ORIENTATION_90)    ? 1
+                                : IS_ENABLED(CONFIG_PMW3610_ORIENTATION_180) ? 2
+                                : IS_ENABLED(CONFIG_PMW3610_ORIENTATION_270) ? 3
+                                                                             : 0;
+
 /* オートマウスレイヤー（0 以下 = 使わない）。初期値はデバイスツリーの automouse-layer */
 static int rt_automouse_layer = DT_PROP(DT_DRV_INST(0), automouse_layer);
 
@@ -712,18 +718,24 @@ static int pmw3610_report_data(const struct device *dev) {
     int16_t raw_y =
         TOINT16((buf[PMW3610_Y_L_POS] + ((buf[PMW3610_XY_H_POS] & 0x0F) << 8)), 12) / dividor;
 
-    if (IS_ENABLED(CONFIG_PMW3610_ORIENTATION_0)) {
-        x = -raw_x;
-        y = raw_y;
-    } else if (IS_ENABLED(CONFIG_PMW3610_ORIENTATION_90)) {
+    /* 取り付けの向き（実行中に変えられる。各向きの計算は CONFIG_PMW3610_ORIENTATION_* と同じ） */
+    switch (rt_orientation) {
+    case 1: /* 90° */
         x = raw_y;
         y = -raw_x;
-    } else if (IS_ENABLED(CONFIG_PMW3610_ORIENTATION_180)) {
+        break;
+    case 2: /* 180° */
         x = raw_x;
         y = -raw_y;
-    } else if (IS_ENABLED(CONFIG_PMW3610_ORIENTATION_270)) {
+        break;
+    case 3: /* 270° */
         x = -raw_y;
         y = raw_x;
+        break;
+    default: /* 0° */
+        x = -raw_x;
+        y = raw_y;
+        break;
     }
 
     if (IS_ENABLED(CONFIG_PMW3610_INVERT_X)) {
@@ -1318,3 +1330,5 @@ void pmw3610_runtime_set_automouse_layer(int layer) {
 }
 
 void pmw3610_runtime_set_scroll_modes(uint32_t modes) { rt_scroll_modes = modes; }
+
+void pmw3610_runtime_set_orientation(uint8_t quarter_turns) { rt_orientation = quarter_turns & 3; }
