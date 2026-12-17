@@ -94,6 +94,13 @@ static uint8_t rt_orientation = IS_ENABLED(CONFIG_PMW3610_ORIENTATION_90)    ? 1
                                 : IS_ENABLED(CONFIG_PMW3610_ORIENTATION_270) ? 3
                                                                              : 0;
 
+/* オートマウスレイヤーに入る動きの大きさ（これより大きく動いたら入る）。初期値は CONFIG_PMW3610_MOVEMENT_THRESHOLD */
+static uint16_t rt_am_threshold = CONFIG_PMW3610_MOVEMENT_THRESHOLD;
+
+/* PC に送る回数を毎秒 250 回にするか。CONFIG_PMW3610_POLLING_RATE_125_SW のときは、センサーを毎秒 250 回読み、
+ * 2 回分をまとめて 125 回送っている。true にすると、まとめずに毎回送る（それ以外の設定では何もしない） */
+static bool rt_report_250 = IS_ENABLED(CONFIG_PMW3610_POLLING_RATE_250);
+
 /* オートマウスレイヤー（0 以下 = 使わない）。初期値はデバイスツリーの automouse-layer */
 static int rt_automouse_layer = DT_PROP(DT_DRV_INST(0), automouse_layer);
 
@@ -632,7 +639,7 @@ static zmk_keymap_layer_id_t highest_layer_id(void) {
 static bool automouse_should_activate(int16_t movement_size) {
     return rt_automouse_layer > 0 && rt_automouse_on &&
            (automouse_triggered || highest_layer_id() != rt_automouse_layer) &&
-           movement_size > CONFIG_PMW3610_MOVEMENT_THRESHOLD;
+           movement_size > rt_am_threshold;
 }
 
 int ball_action_idx = -1;
@@ -840,7 +847,14 @@ static int pmw3610_report_data(const struct device *dev) {
 
 #ifdef CONFIG_PMW3610_POLLING_RATE_125_SW
     int64_t curr_time = k_uptime_get();
-    if (data->last_poll_time == 0 || curr_time - data->last_poll_time > 128) {
+    if (rt_report_250) {
+        /* まとめずにそのまま送る。まとめかけの分があれば足す */
+        x += data->last_x;
+        y += data->last_y;
+        data->last_poll_time = 0;
+        data->last_x = 0;
+        data->last_y = 0;
+    } else if (data->last_poll_time == 0 || curr_time - data->last_poll_time > 128) {
         data->last_poll_time = curr_time;
         data->last_x = x;
         data->last_y = y;
@@ -1332,3 +1346,7 @@ void pmw3610_runtime_set_automouse_layer(int layer) {
 void pmw3610_runtime_set_scroll_modes(uint32_t modes) { rt_scroll_modes = modes; }
 
 void pmw3610_runtime_set_orientation(uint8_t quarter_turns) { rt_orientation = quarter_turns & 3; }
+
+void pmw3610_runtime_set_automouse_threshold(uint16_t threshold) { rt_am_threshold = threshold; }
+
+void pmw3610_runtime_set_report_250(bool on) { rt_report_250 = on; }

@@ -26,6 +26,14 @@ void pmw3610_runtime_set_scroll_modes(uint32_t modes);
  * 初期値は CONFIG_PMW3610_ORIENTATION_*。INVERT_X / INVERT_Y はこのあとに効く */
 #define PMW3610_RUNTIME_HAS_ORIENTATION 1
 void pmw3610_runtime_set_orientation(uint8_t quarter_turns);
+/* オートマウスレイヤーに入る動きの大きさ（センサーの読み取り 1 回分の |x|+|y| がこれより大きいと入る）。
+ * 初期値は CONFIG_PMW3610_MOVEMENT_THRESHOLD */
+#define PMW3610_RUNTIME_HAS_AM_THRESHOLD 1
+void pmw3610_runtime_set_automouse_threshold(uint16_t threshold);
+/* PC に送る回数を毎秒 250 回にする（false = 125 回）。CONFIG_PMW3610_POLLING_RATE_125_SW のときだけ効く
+ * （センサーはどちらでも毎秒 250 回読んでいて、125 回のときは 2 回分をまとめて送る） */
+#define PMW3610_RUNTIME_HAS_REPORT_RATE 1
+void pmw3610_runtime_set_report_250(bool on);
 /* 賢い補正（データシートの「表面の対応範囲を広げるアルゴリズム」）の動かし方。
  * 0 = 何もしない、1 = 自動（データシートどおり。明るい面で有効、暗い面で無効）、
  * 2 = 常に有効、3 = 常に無効。初期値は Kconfig（SMART_ALGORITHM なら 1） */
