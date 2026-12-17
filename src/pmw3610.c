@@ -614,11 +614,18 @@ struct k_timer automouse_layer_timer;
 static bool automouse_triggered = false;
 static int automouse_active_layer; /* 実際に有効にしたレイヤー（途中で設定が変わっても、これを外す） */
 
+static bool rt_automouse_no_timeout;
+static pmw3610_motion_hook_t motion_hook;
+
 static void activate_automouse_layer() {
     automouse_triggered = true;
     automouse_active_layer = rt_automouse_layer;
     zmk_keymap_layer_activate(automouse_active_layer, false);
-    k_timer_start(&automouse_layer_timer, K_MSEC(rt_automouse_ms), K_NO_WAIT);
+    if (rt_automouse_no_timeout) {
+        k_timer_stop(&automouse_layer_timer);
+    } else {
+        k_timer_start(&automouse_layer_timer, K_MSEC(rt_automouse_ms), K_NO_WAIT);
+    }
 }
 
 static void deactivate_automouse_layer(struct k_timer *timer) {
@@ -867,6 +874,11 @@ static int pmw3610_report_data(const struct device *dev) {
         data->last_y = 0;
     }
 #endif
+
+    if ((x != 0 || y != 0) && motion_hook != NULL &&
+        motion_hook(&x, &y, input_mode == MOVE || input_mode == SNIPE)) {
+        return err; /* 設定モジュールが使った（ボールのモード・ジェスチャーなど） */
+    }
 
     if (x != 0 || y != 0) {
         if (input_mode == MOVE || input_mode == SNIPE) {
@@ -1350,3 +1362,25 @@ void pmw3610_runtime_set_orientation(uint8_t quarter_turns) { rt_orientation = q
 void pmw3610_runtime_set_automouse_threshold(uint16_t threshold) { rt_am_threshold = threshold; }
 
 void pmw3610_runtime_set_report_250(bool on) { rt_report_250 = on; }
+
+void pmw3610_runtime_set_motion_hook(pmw3610_motion_hook_t hook) { motion_hook = hook; }
+
+void pmw3610_runtime_set_automouse_no_timeout(bool on) {
+    rt_automouse_no_timeout = on;
+    if (automouse_triggered) {
+        if (on) {
+            k_timer_stop(&automouse_layer_timer);
+        } else {
+            k_timer_start(&automouse_layer_timer, K_MSEC(rt_automouse_ms), K_NO_WAIT);
+        }
+    }
+}
+
+bool pmw3610_runtime_automouse_active(void) { return automouse_triggered; }
+
+void pmw3610_runtime_automouse_exit(void) {
+    if (automouse_triggered) {
+        k_timer_stop(&automouse_layer_timer);
+        deactivate_automouse_layer(&automouse_layer_timer);
+    }
+}

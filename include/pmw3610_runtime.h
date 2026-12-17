@@ -44,3 +44,18 @@ void pmw3610_runtime_set_force_awake(bool on);
 void pmw3610_runtime_set_squal_min(uint8_t squal_min);
 /* 止まった状態からの動き始めは、150ms 以内の合計がこの値を超えるまで通さない。0 = なし */
 void pmw3610_runtime_set_jitter(uint8_t counts);
+
+/* 動きを PC に送る前に見る関数（設定モジュールが登録する）。
+ * x, y は書き換えてよい。true を返すと、その動きは使ったことにして送らない（オートマウスにも入らない）。
+ * pointer: いまのレイヤーがポインタを動かすモード（スクロールでも、ボールの割り当てでもない）か */
+#define PMW3610_RUNTIME_HAS_MOTION_HOOK 1
+typedef bool (*pmw3610_motion_hook_t)(int16_t *x, int16_t *y, bool pointer);
+void pmw3610_runtime_set_motion_hook(pmw3610_motion_hook_t hook);
+/* オートマウスレイヤーの戻り方。
+ * set_automouse_no_timeout(true) … 時間では戻らない（戻るキーやクリックで戻す）
+ * automouse_active() … いまオートマウスで入っているか
+ * automouse_exit() … いま入っていれば、すぐ戻る */
+#define PMW3610_RUNTIME_HAS_AUTOMOUSE_EXIT 1
+void pmw3610_runtime_set_automouse_no_timeout(bool on);
+bool pmw3610_runtime_automouse_active(void);
+void pmw3610_runtime_automouse_exit(void);
